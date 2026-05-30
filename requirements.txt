@@ -1,0 +1,8 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+jinja2==3.1.5
+ansible-core==2.15.13
+ansible-runner==2.4.0
+kubernetes==31.0.0
+PyYAML==6.0.2
+python-multipart==0.0.20

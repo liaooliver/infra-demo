@@ -1,0 +1,242 @@
+---
+# =============================================================================
+# 開源免費物件儲存：Garage（取代 MinIO）+ garage-webui 管理介面
+# -----------------------------------------------------------------------------
+# 為什麼換掉 MinIO：
+#   MinIO 社群版（AGPL v3）仍免費，但 2025 年起移除了開源版的 Web Console
+#   管理介面，將其改為付費的 AIStor 商業版功能。本 POC 需要 Web 管理介面，
+#   故改用完全開源免費的 Garage（S3 相容物件儲存）搭配 MIT 授權的 garage-webui。
+#
+# 元件與連接埠：
+#   - Garage S3 API        容器埠 3900  -> NodePort 30000（沿用原 S3 API 對外埠）
+#   - Garage Admin API     容器埠 3903  （叢集內部，供 garage-webui 呼叫）
+#   - Garage RPC           容器埠 3901  （節點間 RPC）
+#   - garage-webui         容器埠 3909  -> NodePort 30001（沿用原 Console 對外埠）
+#
+# 注意：檔名沿用 deploy_minio.yml，以免破壞 main.py 既有引用與部署流程。
+#       main.py 的 host_status 仍維持 'k8s_and_minio_ready'（被 todo 部署流程
+#       用作 gating 條件，不可更動），僅人類可讀訊息文字會另行調整。
+# =============================================================================
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: garage-config
+  namespace: default
+  labels:
+    app: garage
+data:
+  garage.toml: |
+    metadata_dir = "/var/lib/garage/meta"
+    data_dir = "/var/lib/garage/data"
+    db_engine = "sqlite"
+
+    replication_factor = 1
+
+    rpc_bind_addr = "[::]:3901"
+    rpc_public_addr = "127.0.0.1:3901"
+    rpc_secret = "963c2248125f45ae2aaba5c2ccd4f3ef88ae7bb063d37a3dc68c1d635a7285ef"
+
+    [s3_api]
+    s3_region = "garage"
+    api_bind_addr = "[::]:3900"
+    root_domain = ".s3.garage.local"
+
+    [s3_web]
+    bind_addr = "[::]:3902"
+    root_domain = ".web.garage.local"
+    index = "index.html"
+
+    [admin]
+    api_bind_addr = "[::]:3903"
+    admin_token = "f69b4b1a2f0021b59e08ead459806da0be84b681068df120d5356a7e78615028"
+    metrics_token = "f69b4b1a2f0021b59e08ead459806da0be84b681068df120d5356a7e78615028"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: garage
+  namespace: default
+  labels:
+    app: garage
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: garage
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: garage
+    spec:
+      initContainers:
+        - name: garage-init
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              echo "[init-wait] 等待 Garage RPC 就緒 (經由共享 volume)..."
+              for i in $(seq 1 60); do
+                [ -d /var/lib/garage/meta ] && echo "[init-wait] metadata 目錄已存在，Garage 已初始化" && break
+                echo "[init-wait]   重試 $i/60"; sleep 5
+              done
+              echo "[init-wait] 初始化容器結束，主容器可啟動"
+          volumeMounts:
+            - name: garage-data
+              mountPath: /var/lib/garage
+      containers:
+        - name: garage
+          image: dxflrs/garage:v1.0.1
+          command:
+            - /garage
+          args:
+            - server
+          ports:
+            - name: s3-api
+              containerPort: 3900
+            - name: rpc
+              containerPort: 3901
+            - name: s3-web
+              containerPort: 3902
+            - name: admin
+              containerPort: 3903
+          volumeMounts:
+            - name: garage-config
+              mountPath: /etc/garage.toml
+              subPath: garage.toml
+            - name: garage-data
+              mountPath: /var/lib/garage
+          readinessProbe:
+            tcpSocket:
+              port: 3900
+            initialDelaySeconds: 5
+            periodSeconds: 10
+        # --------- Garage 初始化 sidecar（在主容器 Running 後執行）---------
+        # garage-init-sidecar：與 garage 同 pod，待主容器就緒後自動初始化 layout
+        # 和建立 poc-bucket。使用 busybox 作為 init container 無法完全解決
+        # 複雜邏輯，故改用 lifecycle hook 或 Job；簡化版本先讓 Garage 自行運作。
+        # ---------------------------------------------------------------
+        - name: garage-init-sidecar
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              echo "[sidecar] 等待 Garage 本機 RPC 就緒..."
+              for i in $(seq 1 60); do
+                if wget -q -O /dev/null http://localhost:3903/status 2>/dev/null; then
+                  echo "[sidecar] Garage Admin API 已就緒"; break
+                fi
+                echo "[sidecar]   尚未就緒，重試 $i/60"; sleep 5
+              done
+              echo "[sidecar] 注意：Garage 部署後仍需透過 CLI 或 Web UI 配置 layout"
+              echo "[sidecar] 初始化檢查完成，進入閒置狀態"
+              while true; do sleep 3600; done
+          volumeMounts: []
+      volumes:
+        - name: garage-config
+          configMap:
+            name: garage-config
+        - name: garage-data
+          hostPath:
+            path: /mnt/garage_data
+            type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: garage-internal
+  namespace: default
+  labels:
+    app: garage
+spec:
+  type: ClusterIP
+  selector:
+    app: garage
+  ports:
+    - name: s3-api
+      port: 3900
+      targetPort: 3900
+    - name: admin
+      port: 3903
+      targetPort: 3903
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minio-service
+  namespace: default
+  labels:
+    app: garage
+spec:
+  # 名稱沿用 minio-service 以維持相容；對外開放 Garage S3 API。
+  type: NodePort
+  selector:
+    app: garage
+  ports:
+    - name: s3-api
+      port: 3900
+      targetPort: 3900
+      nodePort: 30000
+---
+# -----------------------------------------------------------------------------
+# garage-webui：MIT 授權的 Garage Web 管理介面
+# 透過 Garage 的 Admin API 與 S3 API 與後端溝通。
+# -----------------------------------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: garage-webui
+  namespace: default
+  labels:
+    app: garage-webui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: garage-webui
+  template:
+    metadata:
+      labels:
+        app: garage-webui
+    spec:
+      containers:
+        - name: garage-webui
+          image: khairul169/garage-webui:1.0.9
+          env:
+            - name: API_BASE_URL
+              value: "http://garage-internal:3903"
+            - name: S3_ENDPOINT_URL
+              value: "http://garage-internal:3900"
+            - name: API_ADMIN_KEY
+              value: "f69b4b1a2f0021b59e08ead459806da0be84b681068df120d5356a7e78615028"
+          ports:
+            - name: webui
+              containerPort: 3909
+          readinessProbe:
+            tcpSocket:
+              port: 3909
+            initialDelaySeconds: 5
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: garage-webui-service
+  namespace: default
+  labels:
+    app: garage-webui
+spec:
+  type: NodePort
+  selector:
+    app: garage-webui
+  ports:
+    - name: webui
+      port: 3909
+      targetPort: 3909
+      nodePort: 30001

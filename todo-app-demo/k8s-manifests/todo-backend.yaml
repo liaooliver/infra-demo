@@ -1,0 +1,78 @@
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: todo-sqlite-pvc
+  namespace: demo-apps
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: todo-backend
+  namespace: demo-apps
+  labels:
+    app: todo-backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: todo-backend
+  template:
+    metadata:
+      labels:
+        app: todo-backend
+    spec:
+      containers:
+        - name: todo-backend
+          image: todo-backend:v1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          env:
+            - name: APP_DB_PATH
+              value: /app/data/todos.db
+            - name: MINIO_ENDPOINT
+              value: http://minio-service.default.svc.cluster.local:3900
+            - name: MINIO_ACCESS_KEY
+              value: GK8f224b0971af5ea96d4a0b87
+            - name: MINIO_SECRET_KEY
+              value: 83cb6a819c75912a0d3bada893a8d4a4dff78351d985bb8e84d522ee2a17950e
+            - name: MINIO_BUCKET
+              value: todo-images
+            - name: MINIO_REGION
+              value: garage
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 8
+            periodSeconds: 5
+          volumeMounts:
+            - name: todo-sqlite-data
+              mountPath: /app/data
+      volumes:
+        - name: todo-sqlite-data
+          persistentVolumeClaim:
+            claimName: todo-sqlite-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: todo-backend-service
+  namespace: demo-apps
+  labels:
+    app: todo-backend
+spec:
+  type: ClusterIP
+  selector:
+    app: todo-backend
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000

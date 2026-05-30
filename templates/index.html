@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Local Deployer POC</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+  </head>
+  <body class="min-h-screen bg-slate-950 text-slate-100">
+    <main class="mx-auto flex min-h-screen w-full max-w-7xl flex-col gap-6 px-6 py-8">
+      <header class="flex flex-col gap-2 border-b border-slate-800 pb-6 md:flex-row md:items-end md:justify-between">
+        <div>
+          <p class="text-sm font-medium uppercase tracking-[0.2em] text-cyan-300">Control Plane</p>
+          <h1 class="mt-2 text-3xl font-semibold text-white">地端網頁自動化部署工具</h1>
+        </div>
+        <div class="rounded-md border border-slate-700 bg-slate-900 px-4 py-3 text-sm">
+          <span class="text-slate-400">目前狀態</span>
+          <span id="statusBadge" class="ml-3 rounded bg-slate-700 px-2 py-1 font-semibold text-white">loading</span>
+        </div>
+      </header>
+
+      <section class="grid gap-6 lg:grid-cols-[1.1fr_0.9fr]">
+        <div class="rounded-lg border border-slate-800 bg-slate-900 p-6 shadow-2xl shadow-slate-950/30">
+          <div class="flex items-center justify-between gap-4">
+            <div>
+              <h2 class="text-xl font-semibold">環境初始化</h2>
+              <p class="mt-1 text-sm text-slate-400">輸入 Multipass VM IP 後，系統會安裝 K3s、取回 kubeconfig，並部署 MinIO。</p>
+            </div>
+            <div id="readyLight" class="h-4 w-4 rounded-full bg-slate-600 shadow"></div>
+          </div>
+
+          <div class="mt-6 grid gap-3 md:grid-cols-[1fr_auto]">
+            <label class="block">
+              <span class="mb-2 block text-sm font-medium text-slate-300">目標機器 IP</span>
+              <input
+                id="ipInput"
+                class="w-full rounded-md border border-slate-700 bg-slate-950 px-4 py-3 text-white outline-none ring-cyan-400/40 transition focus:border-cyan-400 focus:ring-4"
+                placeholder="例如 192.168.64.10"
+              />
+            </label>
+            <button
+              id="initButton"
+              class="mt-7 rounded-md bg-cyan-400 px-5 py-3 font-semibold text-slate-950 transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
+            >
+              一鍵初始化環境
+            </button>
+          </div>
+
+          <div class="mt-5 rounded-md border border-slate-800 bg-slate-950 p-4 text-sm text-slate-300">
+            <div class="flex flex-wrap gap-x-6 gap-y-2">
+              <span>IP：<strong id="hostIp" class="text-white">未設定</strong></span>
+              <span>更新時間：<strong id="updatedAt" class="text-white">-</strong></span>
+            </div>
+            <p id="statusMessage" class="mt-3 text-slate-400">等待初始化。</p>
+          </div>
+        </div>
+
+        <div class="rounded-lg border border-slate-800 bg-slate-900 p-6 shadow-2xl shadow-slate-950/30">
+          <h2 class="text-xl font-semibold">整合服務憑證發放</h2>
+          <p class="mt-1 text-sm text-slate-400">環境就緒後，MinIO API 與 Console 會透過 NodePort 開放。</p>
+          <dl class="mt-6 space-y-4 text-sm">
+            <div class="flex items-center justify-between gap-4 border-b border-slate-800 pb-3">
+              <dt class="text-slate-400">MinIO Console</dt>
+              <dd><a id="minioConsole" class="font-medium text-cyan-300 hover:text-cyan-200" href="#" target="_blank">等待 IP</a></dd>
+            </div>
+            <div class="flex items-center justify-between gap-4 border-b border-slate-800 pb-3">
+              <dt class="text-slate-400">MinIO API</dt>
+              <dd id="minioApi" class="font-medium text-white">等待 IP</dd>
+            </div>
+            <div class="flex items-center justify-between gap-4 border-b border-slate-800 pb-3">
+              <dt class="text-slate-400">帳號</dt>
+              <dd class="font-medium text-white">admin</dd>
+            </div>
+            <div class="flex items-center justify-between gap-4">
+              <dt class="text-slate-400">密碼</dt>
+              <dd class="font-medium text-white">supersecret123</dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      <section class="grid gap-6 lg:grid-cols-[0.8fr_1.2fr]">
+        <div class="rounded-lg border border-slate-800 bg-slate-900 p-6 shadow-2xl shadow-slate-950/30">
+          <h2 class="text-xl font-semibold">日常應用部署</h2>
+          <p class="mt-1 text-sm text-slate-400">部署 TodoList 業務應用到 demo-apps Namespace。</p>
+
+          <label class="mt-6 block">
+            <span class="mb-2 block text-sm font-medium text-slate-300">TodoList 應用程式版本</span>
+            <select id="versionInput" class="w-full rounded-md border border-slate-700 bg-slate-950 px-4 py-3 text-white outline-none ring-cyan-400/40 transition focus:border-cyan-400 focus:ring-4">
+              <option value="v1.0">v1.0</option>
+              <option value="v1.1">v1.1</option>
+              <option value="v2.0-demo">v2.0-demo</option>
+            </select>
+          </label>
+
+          <button
+            id="deployButton"
+            class="mt-5 w-full rounded-md bg-emerald-400 px-5 py-3 font-semibold text-slate-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
+          >
+            執行部署
+          </button>
+          <p id="deployMessage" class="mt-4 min-h-6 text-sm text-slate-400"></p>
+        </div>
+
+        <div class="rounded-lg border border-slate-800 bg-slate-900 p-6 shadow-2xl shadow-slate-950/30">
+          <div class="flex items-center justify-between">
+            <h2 class="text-xl font-semibold">部署歷史看板</h2>
+            <span class="text-xs text-slate-500">每 3 秒更新</span>
+          </div>
+          <div class="mt-5 overflow-hidden rounded-md border border-slate-800">
+            <table class="min-w-full divide-y divide-slate-800 text-left text-sm">
+              <thead class="bg-slate-950 text-slate-400">
+                <tr>
+                  <th class="px-4 py-3 font-medium">版本</th>
+                  <th class="px-4 py-3 font-medium">結果</th>
+                  <th class="px-4 py-3 font-medium">時間</th>
+                  <th class="px-4 py-3 font-medium">訊息</th>
+                </tr>
+              </thead>
+              <tbody id="logsBody" class="divide-y divide-slate-800 bg-slate-900"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      const ipInput = document.getElementById("ipInput");
+      const initButton = document.getElementById("initButton");
+      const deployButton = document.getElementById("deployButton");
+      const versionInput = document.getElementById("versionInput");
+      const statusBadge = document.getElementById("statusBadge");
+      const readyLight = document.getElementById("readyLight");
+      const hostIp = document.getElementById("hostIp");
+      const updatedAt = document.getElementById("updatedAt");
+      const statusMessage = document.getElementById("statusMessage");
+      const minioConsole = document.getElementById("minioConsole");
+      const minioApi = document.getElementById("minioApi");
+      const logsBody = document.getElementById("logsBody");
+      const deployMessage = document.getElementById("deployMessage");
+
+      function statusClass(status) {
+        if (status === "k8s_and_minio_ready") return "bg-emerald-500 text-slate-950";
+        if (status === "failed") return "bg-rose-500 text-white";
+        if (["queued", "initializing", "deploying_minio"].includes(status)) return "bg-amber-400 text-slate-950";
+        return "bg-slate-700 text-white";
+      }
+
+      function setLoading(button, loadingText, isLoading) {
+        button.disabled = isLoading;
+        if (!button.dataset.originalText) button.dataset.originalText = button.textContent;
+        button.textContent = isLoading ? loadingText : button.dataset.originalText;
+      }
+
+      async function refreshDashboard() {
+        const response = await fetch("/api/dashboard");
+        const data = await response.json();
+        const host = data.host;
+        const ready = host.status === "k8s_and_minio_ready";
+
+        statusBadge.textContent = host.status;
+        statusBadge.className = `ml-3 rounded px-2 py-1 font-semibold ${statusClass(host.status)}`;
+        readyLight.className = `h-4 w-4 rounded-full shadow ${ready ? "bg-emerald-400 shadow-emerald-400/50" : "bg-slate-600"}`;
+        hostIp.textContent = host.ip || "未設定";
+        updatedAt.textContent = host.updated_at || "-";
+        statusMessage.textContent = host.message || "等待初始化。";
+
+        if (host.ip) {
+          minioConsole.href = `http://${host.ip}:30001`;
+          minioConsole.textContent = `http://${host.ip}:30001`;
+          minioApi.textContent = `http://${host.ip}:30000`;
+          ipInput.value = ipInput.value || host.ip;
+        } else {
+          minioConsole.removeAttribute("href");
+          minioConsole.textContent = "等待 IP";
+          minioApi.textContent = "等待 IP";
+        }
+
+        deployButton.disabled = !ready;
+        initButton.disabled = ["queued", "initializing", "deploying_minio"].includes(host.status);
+
+        logsBody.innerHTML = data.deploy_logs.length
+          ? data.deploy_logs.map((log) => `
+              <tr>
+                <td class="px-4 py-3 font-medium text-white">${log.version}</td>
+                <td class="px-4 py-3">
+                  <span class="rounded px-2 py-1 text-xs font-semibold ${log.result === "success" ? "bg-emerald-500 text-slate-950" : "bg-rose-500 text-white"}">${log.result}</span>
+                </td>
+                <td class="px-4 py-3 text-slate-300">${log.created_at}</td>
+                <td class="px-4 py-3 text-slate-400">${log.message}</td>
+              </tr>
+            `).join("")
+          : `<tr><td colspan="4" class="px-4 py-8 text-center text-slate-500">尚無部署紀錄</td></tr>`;
+      }
+
+      initButton.addEventListener("click", async () => {
+        const ip = ipInput.value.trim();
+        if (!ip) {
+          statusMessage.textContent = "請先輸入目標機器 IP。";
+          return;
+        }
+        setLoading(initButton, "初始化中", true);
+        try {
+          const response = await fetch("/api/init-env", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ip }),
+          });
+          if (!response.ok) throw new Error((await response.json()).detail || "初始化請求失敗");
+          await refreshDashboard();
+        } catch (error) {
+          statusMessage.textContent = error.message;
+        } finally {
+          setLoading(initButton, "初始化中", false);
+        }
+      });
+
+      deployButton.addEventListener("click", async () => {
+        setLoading(deployButton, "部署中", true);
+        deployMessage.textContent = "";
+        try {
+          const response = await fetch("/api/deploy-todo-app", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ version: versionInput.value }),
+          });
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.detail || "部署失敗");
+          deployMessage.textContent = data.message;
+          await refreshDashboard();
+        } catch (error) {
+          deployMessage.textContent = error.message;
+        } finally {
+          setLoading(deployButton, "部署中", false);
+        }
+      });
+
+      refreshDashboard();
+      setInterval(refreshDashboard, 3000);
+    </script>
+  </body>
+</html>

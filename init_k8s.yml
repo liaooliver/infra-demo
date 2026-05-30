@@ -1,0 +1,80 @@
+---
+- name: 初始化地端 K3s 節點並取回 kubeconfig
+  hosts: target
+  become: true
+  gather_facts: true
+
+  vars:
+    minio_data_dir: /mnt/minio_data
+    kubeconfig_remote_path: /etc/rancher/k3s/k3s.yaml
+    kubeconfig_local_path: "{{ playbook_dir }}/kubeconfig"
+    k3s_tls_san: "{{ ansible_host }}"
+    k9s_version: "v0.32.7"
+
+  tasks:
+    - name: 建立 MinIO HostPath 資料目錄
+      ansible.builtin.file:
+        path: "{{ minio_data_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0777"
+
+    - name: 檢查 K3s 是否已安裝
+      ansible.builtin.stat:
+        path: /usr/local/bin/k3s
+      register: k3s_binary
+
+    - name: 安裝 K3s
+      ansible.builtin.shell: |
+        curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--write-kubeconfig-mode 644 --tls-san {{ k3s_tls_san }}" sh -
+      args:
+        executable: /bin/bash
+      when: not k3s_binary.stat.exists
+
+    - name: 等待 K3s API 憑證產生
+      ansible.builtin.wait_for:
+        path: "{{ kubeconfig_remote_path }}"
+        timeout: 120
+
+    - name: 讀取遠端 kubeconfig
+      ansible.builtin.slurp:
+        src: "{{ kubeconfig_remote_path }}"
+      register: remote_kubeconfig
+
+    - name: 寫入本機 kubeconfig 並替換 API Server 位址
+      ansible.builtin.copy:
+        dest: "{{ kubeconfig_local_path }}"
+        content: "{{ remote_kubeconfig.content | b64decode | regex_replace('https://127.0.0.1:6443', 'https://' ~ ansible_host ~ ':6443') | regex_replace('https://localhost:6443', 'https://' ~ ansible_host ~ ':6443') }}"
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+
+    - name: 檢查 k9s 是否已安裝
+      ansible.builtin.stat:
+        path: /usr/local/bin/k9s
+      register: k9s_binary
+
+    - name: 下載並安裝 k9s
+      ansible.builtin.shell: |
+        ARCH=$(uname -m)
+        case "$ARCH" in
+          aarch64) ARCH_TAG="arm64" ;;
+          x86_64)  ARCH_TAG="amd64" ;;
+          *)       ARCH_TAG="amd64" ;;
+        esac
+        curl -sL "https://github.com/derailed/k9s/releases/download/{{ k9s_version }}/k9s_Linux_${ARCH_TAG}.tar.gz" \
+          | tar xz -C /tmp k9s
+        mv /tmp/k9s /usr/local/bin/k9s
+        chmod +x /usr/local/bin/k9s
+      args:
+        executable: /bin/bash
+      when: not k9s_binary.stat.exists
+
+    - name: 等待本機可以連到 K3s API
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: 6443
+        timeout: 120
+      delegate_to: localhost
+      become: false
